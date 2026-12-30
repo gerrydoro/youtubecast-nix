@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+
 import getSearchText from './getSearchText';
 
 describe('getSearchText', () => {
