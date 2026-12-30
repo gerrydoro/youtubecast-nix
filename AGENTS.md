@@ -1,0 +1,51 @@
+# YouTubeCast - Agent Instructions
+
+## Quick Start
+
+```bash
+nix develop                    # Enter dev shell (bun, node, typescript, eslint, prettier)
+nix build .#youtubecast        # Build package (outputs to result/)
+nix run .                      # Run the app
+```
+
+## Commands
+
+- `bun run start` — run backend (Bun on port 3001, behind nginx)
+- `bun run build` — build frontend (writes to root-level `static/`)
+- `bun run lint` — typecheck + prettier check + eslint (must pass before committing)
+- `bun run test` — run unit tests (bun test)
+- `bun run prettier` — format everything
+
+## Architecture
+
+- **Backend**: Bun + TypeScript (Hono) — entrypoint `index.ts` at the repo root, wired into the `podcast-feeds` library; services in `src/*-service.ts`, settings schema and loading in `src/config.ts`
+- **Frontend**: React + Vite + Tailwind (v4) in `ui/` — builds to root-level `static/`
+- **Nix**: `flake.nix` orchestrates builds; `modules/youtubecast.nix` is the backend derivation; `modules/default.nix` is the NixOS service module
+- **Two bun dependency sets**: `modules/bun-root.nix` (backend), `modules/bun-frontend.nix` (frontend)
+- **Output**: `result/app/` (source + node_modules + static), `result/bin/youtubecast-start` (script the module starts)
+- **`nginx.conf` is shared**: one template for the package, the NixOS module and Docker. `start.sh` fills in `${port}`, `${bindAddress}`, `${configBase}` and `${runtimeDir}`; the NixOS module fills them in at evaluation time instead.
+
+## Gotchas
+
+- **Do NOT use `bun pm migrate`** — the Nix build uses `bun2nix.fetchBunDeps` which bypasses bun's lockfile migration.
+- To regenerate dependency manifests after changing `package.json` (or `ui/package.json`):
+  ```bash
+  bun2nix -l bun.lock -o modules/bun-root.nix
+  bun2nix -l ui/bun.lock -o modules/bun-frontend.nix
+  ```
+  (`bun2nix` needs `bun` on PATH — the dev shell provides it. The regenerated file may carry three extra unused function arguments that the checked-in files drop. bun2nix is pinned in `flake.nix` to a branch that reads bun 1.4's lockfile v2 and `github:` entries — unreleased as of the podcast-feeds migration; switch back to nix-community once nix-community/bun2nix#101 and #110 merge. It warns about the unlocked `@types/bun: latest` specifier, which is harmless because `bun.lock` pins the version.)
+- **Sources are filtered** — the package derivation only sees the root `index.ts`, `src/`, `package.json`, `bun.lock`, `tsconfig.json`, `start.sh` and `nginx.conf`; the frontend only sees what it needs from `ui/`. Editing docs or the README must not rebuild the backend.
+- **The frontend build writes into the build directory** — the derivation passes `--outDir ./static` to Vite because the repo's build script writes to `../static` for Docker's benefit.
+- **`start.sh` expects `APP_DIR`** — the NixOS module sets this to `${package}/app`; running directly (Docker) uses `/app`. It runs the app from `CONFIG_BASE` and links the package's `static/` in there, because the app resolves `./config`, `./static` and `./content` relative to its working directory.
+- **`bun.lock` files are per-workspace** — root `bun.lock` for backend, `ui/bun.lock` for frontend.
+- **Backend runs on port 3001**, nginx proxies from the configured port (default 3000) to 3001.
+- **The backend installs production dependencies only** — devDeps (eslint, prettier, typescript) are for `bun run lint`, not the runtime package. `podcast-feeds` is a git dependency, so `bun install` and manifest generation need `git` (the dev shell provides it).
+- **`.gitignore` excludes**: `node_modules`, `static`, `content`, `config`, `result`.
+
+## NixOS Module
+
+- Enable with `services.youtubecast.enable = true`
+- Import `youtubecast.nixosModules.default` directly — no `specialArgs` needed (the module picks its package from `pkgs.system`)
+- Settings map to `settings.json` — use `services.youtubecast.youtubeApiKeyFile` for secrets from any encryption system
+- `settings.json` is written on every service start (never at build time), so a key from `youtubeApiKeyFile` never reaches the nix store
+- Content directory defaults to `/var/lib/youtubecast`; the app also gets a `runtime/` subdirectory that is its working directory: the config folder, the `content` symlink nginx serves from, and a `static` symlink into the package
