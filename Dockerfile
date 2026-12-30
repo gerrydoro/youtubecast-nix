@@ -34,5 +34,16 @@ COPY --from=ui /static ./static
 # Copy NGINX configuration
 COPY nginx.conf /etc/nginx/nginx.conf
 
+# Start nginx and the app through the shared launcher, which fills the nginx
+# config's placeholders in and arranges the config/static/content tree
+COPY start.sh /app/start.sh
+RUN chmod +x /app/start.sh
+
+ENV APP_DIR=/app \
+  NGINX_CONF=/etc/nginx/nginx.conf \
+  CONTENT_DIR=/app/content \
+  CONFIG_BASE=/app \
+  YOUTUBECAST_PORT=3000
+
 EXPOSE 3000/tcp
-CMD ["sh", "-c", "nginx && bun run start"]
+CMD ["/app/start.sh"]
