@@ -180,7 +180,22 @@ webServer.on(
 webServer.route('/', videoWebServer);
 
 webServer.use(serveStatic({ root: './static' }));
-webServer.get('*', serveStatic({ path: './static/index.html' }));
+
+// The SPA catch-all serves index.html for client-side routes, but unknown API
+// paths are errors, not pages.
+const spaHandler = serveStatic({ path: './static/index.html' });
+webServer.get('*', async (context, next) => {
+  if (context.req.path.startsWith('/api/') || context.req.path.startsWith('/videos/')) {
+    return context.json({ error: 'Not found' }, 404);
+  }
+
+  return await spaHandler(context, next);
+});
+
+webServer.onError((error, context) => {
+  console.error(error);
+  return context.json({ error: 'Internal Server Error' }, 500);
+});
 
 Bun.serve({
   port: 3001,
