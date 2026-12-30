@@ -78,25 +78,75 @@ const fetchPlaylist = async (playlistId: string) => {
   };
 };
 
+// playlistItems.list returns at most 50 items per page; walk the pages so
+// feeds can hold more videos, stopping early once the configured maximum is
+// reached.
+const fetchAllPlaylistItems = async (playlistId: string) => {
+  const allItems: z.infer<typeof playlistItemSchema>[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const parameters: Record<string, string> = {
+      part: 'snippet',
+      maxResults: '50',
+      playlistId,
+    };
+
+    if (pageToken) {
+      parameters.pageToken = pageToken;
+    }
+
+    const page = await fetch(`https://www.googleapis.com/youtube/v3/playlistItems?${new URLSearchParams(parameters)}`, {
+      headers: { 'X-Goog-Api-Key': config.youtubeApiKey },
+    })
+      .then(async (response) => {
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error.message);
+        }
+
+        return data;
+      })
+      .then((data) =>
+        z.object({ items: z.array(playlistItemSchema).default([]), nextPageToken: z.string().optional() }).parse(data),
+      )
+      .catch((error) => {
+        console.error(`YouTube API request failed (playlistItems) - ${error.message}`);
+        return { items: [], nextPageToken: undefined };
+      });
+
+    allItems.push(...page.items);
+    pageToken = page.nextPageToken;
+
+    if (config.maxItems && allItems.length >= config.maxItems) {
+      break;
+    }
+  } while (pageToken);
+
+  return allItems;
+};
+
 export const fetchVideosForFeed = withCache(cacheOptions, async (feedId: string) => {
-  const playlistItems = await fetchFromYouTubeApi(
-    'playlistItems',
-    { part: 'snippet', maxResults: '50', playlistId: feedId.replace(/^UC/, 'UU') },
-    playlistItemSchema,
-  );
+  const playlistItems = await fetchAllPlaylistItems(feedId.replace(/^UC/, 'UU'));
 
   if (playlistItems.length === 0) {
     return [];
   }
 
-  const videos = await fetchFromYouTubeApi(
-    'videos',
-    {
-      part: 'snippet,contentDetails,status',
-      id: playlistItems.map(({ snippet }) => snippet.resourceId.videoId).join(','),
-    },
-    videoSchema,
-  );
+  const videoIds = playlistItems.map(({ snippet }) => snippet.resourceId.videoId);
+  const videos: z.infer<typeof videoSchema>[] = [];
+
+  // videos.list accepts at most 50 ids per request
+  for (let i = 0; i < videoIds.length; i += 50) {
+    videos.push(
+      ...(await fetchFromYouTubeApi(
+        'videos',
+        { part: 'snippet,contentDetails,status', id: videoIds.slice(i, i + 50).join(',') },
+        videoSchema,
+      )),
+    );
+  }
 
   return videos
     .filter(
@@ -122,5 +172,6 @@ export const fetchVideosForFeed = withCache(cacheOptions, async (feedId: string)
         link: getVideoLink(video.id),
       };
     })
-    .sort((a, b) => b.date.getTime() - a.date.getTime());
+    .sort((a, b) => b.date.getTime() - a.date.getTime())
+    .slice(0, config.maxItems);
 });
